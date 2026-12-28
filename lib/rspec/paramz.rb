@@ -13,9 +13,10 @@ module RSpec
         labels = labels.call if labels.respond_to?(:call)
         args[1..].each do |arg|
           location = arg.source_location
-          source = spec_file_content(location.first).each_line.to_a[location[1] - 1].strip.delete_suffix(",")
-          result = Prism.parse(source)
-          lambda_node = result.value.compact_child_nodes.first.compact_child_nodes.first
+          source = spec_file_content(location.first)
+          lambda_node = find_lambda_node(Prism.parse(source).value, location)
+          raise ArgumentError, "Could not parse paramz argument at #{location.first}:#{location[1]}" unless lambda_node
+
           array_nodes = lambda_node.body.compact_child_nodes.first
           nodes = array_nodes.elements
 
@@ -49,7 +50,7 @@ module RSpec
                   node.content
                 else
                   loc = node.location
-                  eval(source[loc.start_character_offset...loc.end_code_units_offset]) # rubocop:disable Security/Eval
+                  eval(source.byteslice(loc.start_offset...loc.end_offset)) # rubocop:disable Security/Eval
                 end
               end
             end
@@ -71,6 +72,24 @@ module RSpec
         def spec_file_content(path)
           @spec_file_content ||= {}
           @spec_file_content[path] ||= File.read(path)
+        end
+
+        # Locate the lambda node for a paramz argument by its source location.
+        # Parsing the whole file (instead of a single line) allows lambdas
+        # that span multiple lines, including comments inside the array.
+        def find_lambda_node(node, location)
+          if node.is_a?(Prism::LambdaNode) && node.location.start_line == location[1] &&
+             (location.length < 3 || node.location.start_column == location[2])
+            return node
+          end
+
+          return nil unless node.respond_to?(:compact_child_nodes)
+
+          node.compact_child_nodes.each do |child|
+            found = find_lambda_node(child, location)
+            return found if found
+          end
+          nil
         end
     end
   end
